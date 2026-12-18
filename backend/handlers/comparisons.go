@@ -102,17 +102,17 @@ func (h *Handler) SubmitVote(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Rewrite choices must be distinct")
 		return
 	}
-	rewrites, err := h.loadCompletedRewrites(r.Context(), articleID)
+	rewriteIDs, err := h.loadCompletedRewriteIDs(r.Context(), articleID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to validate rewrite choices")
 		return
 	}
-	if len(rewrites) < 2 {
+	if len(rewriteIDs) < 2 {
 		Error(w, http.StatusBadRequest, "Comparison is not available")
 		return
 	}
-	idxA, idxB := pickPair(articleID.String()+user.ID.String(), len(rewrites))
-	expectedA, expectedB := rewrites[idxA].ID, rewrites[idxB].ID
+	idxA, idxB := pickPair(articleID.String()+user.ID.String(), len(rewriteIDs))
+	expectedA, expectedB := rewriteIDs[idxA], rewriteIDs[idxB]
 	validPair := (req.ChosenRewriteID == expectedA && req.OtherRewriteID == expectedB) ||
 		(req.ChosenRewriteID == expectedB && req.OtherRewriteID == expectedA)
 	if !validPair {
@@ -213,9 +213,30 @@ func (h *Handler) sendVoteStats(w http.ResponseWriter, r *http.Request, articleI
 	})
 }
 
+func (h *Handler) loadCompletedRewriteIDs(ctx context.Context, articleID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := h.pool.Query(ctx,
+		`SELECT ar.id
+		 FROM article_rewrites ar
+		 WHERE ar.article_id = $1 AND ar.processing_status = 'completed'
+		 ORDER BY ar.llm_model_id`, articleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (h *Handler) loadCompletedRewrites(ctx context.Context, articleID uuid.UUID) ([]models.RewriteVersion, error) {
 	rows, err := h.pool.Query(ctx,
-		`SELECT ar.id, lm.display_name, ar.rewritten_title, ar.rewritten_summary, ar.rewritten_content,
+		`SELECT ar.id, lm.display_name, ar.rewritten_title, ar.rewritten_summary,
 		        ar.bias_label, ar.bias_reasoning IS NOT NULL, COALESCE(ar.image_urls, ARRAY[]::text[])
 		 FROM article_rewrites ar
 		 JOIN llm_models lm ON lm.id = ar.llm_model_id
@@ -228,7 +249,7 @@ func (h *Handler) loadCompletedRewrites(ctx context.Context, articleID uuid.UUID
 	rewrites := make([]models.RewriteVersion, 0)
 	for rows.Next() {
 		var rv models.RewriteVersion
-		if err := rows.Scan(&rv.ID, &rv.ModelName, &rv.Title, &rv.Summary, &rv.Content,
+		if err := rows.Scan(&rv.ID, &rv.ModelName, &rv.Title, &rv.Summary,
 			&rv.BiasLabel, &rv.BiasReasoningAvailable, &rv.ImageURLs); err != nil {
 			return nil, err
 		}
