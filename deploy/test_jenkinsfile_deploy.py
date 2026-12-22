@@ -38,10 +38,15 @@ class JenkinsfileDeployTests(unittest.TestCase):
         line = next(
             line
             for line in self.script.splitlines()
-            if "ncbnews-set-env-value.py" in line and line.lstrip().startswith("echo ")
+            if "ncbnews-set-env-value.py" in line and line.lstrip().startswith("printf ")
         )
+        self.assertIn("printf '%s\\n' \"$STRIPE_WEBHOOK_SECRET_THIN\"", line)
         self.assertIn("trap 'rm -f /tmp/ncbnews-set-env-value.py' 0", line)
         self.assertNotIn("&& rm -f", line)
+
+    def test_quality_gates_run_deploy_tests(self) -> None:
+        text = JENKINSFILE.read_text(encoding="utf-8")
+        self.assertIn("python3 -m unittest discover -s deploy -v", text)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,13 @@ class SetEnvValueTests(unittest.TestCase):
             capture_output=True,
         )
 
+    def temp_leftovers(self) -> list[str]:
+        return [
+            item.name
+            for item in Path(self.temporary.name).iterdir()
+            if item.name.startswith(".backend.env.")
+        ]
+
     def test_replaces_value_and_keeps_other_lines(self) -> None:
         proc = self.run_script("new-value\n")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -50,6 +57,14 @@ class SetEnvValueTests(unittest.TestCase):
         self.assertEqual(
             self.path.read_text(encoding="utf-8"),
             "OTHER=keep\nNEW_KEY=value with spaces=and$chars\n",
+        )
+
+    def test_appends_to_empty_file(self) -> None:
+        self.path.write_text("", encoding="utf-8")
+        proc = self.run_script("value\n", key="EMPTY_FILE_KEY")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            self.path.read_text(encoding="utf-8"), "EMPTY_FILE_KEY=value\n"
         )
 
     def test_removes_duplicate_key_lines(self) -> None:
@@ -114,12 +129,85 @@ class SetEnvValueTests(unittest.TestCase):
             (after.st_uid, after.st_gid, stat.S_IMODE(after.st_mode)),
             (before.st_uid, before.st_gid, stat.S_IMODE(before.st_mode)),
         )
-        leftovers = [
-            item.name
-            for item in Path(self.temporary.name).iterdir()
-            if item.name.startswith(".backend.env.")
-        ]
-        self.assertEqual(leftovers, [])
+        self.assertEqual(self.temp_leftovers(), [])
+
+    def test_missing_directory_has_clear_error(self) -> None:
+        missing = Path(self.temporary.name) / "missing" / "backend.env"
+        with self.assertRaises(MODULE.EnvFileError) as caught:
+            MODULE.update_env_file(str(missing), "KEY", "value")
+        self.assertIn("cannot open directory", str(caught.exception))
+
+    def test_missing_file_has_clear_error(self) -> None:
+        missing = Path(self.temporary.name) / "missing.env"
+        with self.assertRaises(MODULE.EnvFileError) as caught:
+            MODULE.update_env_file(str(missing), "KEY", "value")
+        self.assertIn("cannot read", str(caught.exception))
+
+    def test_missing_file_cli_returns_error_status(self) -> None:
+        self.path.unlink()
+        proc = self.run_script("value\n")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("error: cannot read", proc.stderr)
+
+    def test_create_temp_failure_leaves_file(self) -> None:
+        original = self.path.read_text(encoding="utf-8")
+        with mock.patch.object(
+            MODULE.tempfile, "mkstemp", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaises(MODULE.EnvFileError) as caught:
+                MODULE.update_env_file(str(self.path), "STRIPE", "new")
+        self.assertIn("cannot create temporary file", str(caught.exception))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+
+    def test_mode_failure_cleans_temp_and_keeps_file(self) -> None:
+        original = self.path.read_text(encoding="utf-8")
+        with mock.patch.object(
+            MODULE.os, "chmod", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaises(MODULE.EnvFileError) as caught:
+                MODULE.update_env_file(str(self.path), "STRIPE", "new")
+        self.assertIn("cannot preserve mode", str(caught.exception))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.temp_leftovers(), [])
+
+    def test_replace_failure_cleans_temp_and_keeps_file(self) -> None:
+        original = self.path.read_text(encoding="utf-8")
+        with mock.patch.object(
+            MODULE.os, "replace", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaises(MODULE.EnvFileError) as caught:
+                MODULE.update_env_file(str(self.path), "STRIPE", "new")
+        self.assertIn("cannot replace", str(caught.exception))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.temp_leftovers(), [])
+
+    def test_unlink_failure_does_not_hide_replace_error(self) -> None:
+        with mock.patch.object(
+            MODULE.os, "replace", side_effect=PermissionError("denied")
+        ), mock.patch.object(
+            MODULE.os, "unlink", side_effect=OSError("cannot unlink")
+        ):
+            with self.assertRaises(MODULE.EnvFileError) as caught:
+                MODULE.update_env_file(str(self.path), "STRIPE", "new")
+        self.assertIn("cannot replace", str(caught.exception))
+        for leftover in self.temp_leftovers():
+            (Path(self.temporary.name) / leftover).unlink()
+
+    def test_directory_sync_failure_has_clear_error(self) -> None:
+        calls = {"count": 0}
+        real_fsync = MODULE.os.fsync
+
+        def fsync_side_effect(fd: int) -> None:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise PermissionError("sync denied")
+            real_fsync(fd)
+
+        with mock.patch.object(MODULE.os, "fsync", side_effect=fsync_side_effect):
+            with self.assertRaises(MODULE.EnvFileError) as caught:
+                MODULE.update_env_file(str(self.path), "STRIPE", "new")
+        self.assertIn("cannot sync directory", str(caught.exception))
+        self.assertEqual(self.temp_leftovers(), [])
 
     def test_usage_requires_two_arguments(self) -> None:
         proc = subprocess.run(

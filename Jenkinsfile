@@ -66,6 +66,14 @@ pipeline {
             }
           }
         }
+        stage('Deploy script tests') {
+          steps {
+            sh '''
+              set -euo pipefail
+              python3 -m unittest discover -s deploy -v
+            '''
+          }
+        }
         stage('Mobile checks') {
           when {
             expression { sh(script: 'command -v flutter >/dev/null 2>&1', returnStatus: true) == 0 }
@@ -152,7 +160,7 @@ scp ncbnews-news-crawler.cron "grimlock@$TARGET_HOST:/tmp/ncbnews-news-crawler.c
 
 # Update only the Stripe thin webhook secret in the host-managed runtime env.
 scp deploy/set-env-value.py "grimlock@$TARGET_HOST:/tmp/ncbnews-set-env-value.py"
-echo "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "trap 'rm -f /tmp/ncbnews-set-env-value.py' 0; sudo python3 /tmp/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN"
+printf '%s\n' "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "trap 'rm -f /tmp/ncbnews-set-env-value.py' 0; sudo python3 /tmp/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN"
 
 # Migrate using the target host's protected environment, then replace the
 # binary and roll back if health verification fails.

@@ -95,6 +95,10 @@ def update_env_file(path: str, key: str, value: str) -> None:
                 os.replace(temporary, path)
             except OSError as exc:
                 raise EnvFileError(f"cannot replace {path}: {exc}") from exc
+            try:
+                os.fsync(lock_fd)
+            except OSError as exc:
+                raise EnvFileError(f"cannot sync directory {directory}: {exc}") from exc
         except BaseException:
             try:
                 os.unlink(temporary)
