@@ -26,6 +26,9 @@ pipeline {
 
     // Backend origin the Cloudflare Worker proxies /api/* to
     BACKEND_ORIGIN = credentials('prod-backend-url-ncbnews')
+
+    // Stripe thin webhook signing secret synced into the host-managed env file.
+    STRIPE_WEBHOOK_SECRET_THIN = credentials('prod-stripe-webhook-secret-thin-ncbnews')
   }
 
   stages {
@@ -61,6 +64,14 @@ pipeline {
                 npm run build
               '''
             }
+          }
+        }
+        stage('Deploy script tests') {
+          steps {
+            sh '''
+              set -euo pipefail
+              python3 -m unittest discover -s deploy -v
+            '''
           }
         }
         stage('Mobile checks') {
@@ -147,14 +158,19 @@ scp api-ncbnews-backend.service "grimlock@$TARGET_HOST:/tmp/api-ncbnews-backend.
 scp deploy/run-news-crawler.sh "grimlock@$TARGET_HOST:/tmp/run-news-crawler.sh"
 scp ncbnews-news-crawler.cron "grimlock@$TARGET_HOST:/tmp/ncbnews-news-crawler.cron"
 
+# Update only the Stripe thin webhook secret in the host-managed runtime env.
+scp deploy/set-env-value.py "grimlock@$TARGET_HOST:/tmp/ncbnews-set-env-value.py"
+printf '%s\n' "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "trap 'rm -f /tmp/ncbnews-set-env-value.py' 0; sudo python3 /tmp/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN"
+
 # Migrate using the target host's protected environment, then replace the
 # binary and roll back if health verification fails.
-ssh "grimlock@$TARGET_HOST" "
+ssh "grimlock@$TARGET_HOST" "bash -s" -- "$RUNTIME_ENV_FILE" "$SERVICE_NAME" "$TARGET_DIR" <<'REMOTE_EOF'
   set -euo pipefail
-  test -r $RUNTIME_ENV_FILE
+  RUNTIME_ENV_FILE="$1"; SERVICE_NAME="$2"; TARGET_DIR="$3"
+  test -r "$RUNTIME_ENV_FILE"
   chmod 0755 /tmp/api-ncbnews-backend
   set -a
-  source $RUNTIME_ENV_FILE
+  source "$RUNTIME_ENV_FILE"
   set +a
   /tmp/api-ncbnews-backend migrate
   sudo systemctl stop $SERVICE_NAME 2>/dev/null || true
@@ -182,7 +198,7 @@ ssh "grimlock@$TARGET_HOST" "
     if curl --fail --silent http://127.0.0.1:21011/health >/dev/null; then healthy=true; break; fi
     sleep 2
   done
-  if [ \"\$healthy\" != true ]; then
+  if [ "$healthy" != true ]; then
     sudo systemctl stop $SERVICE_NAME || true
     if [ -f $TARGET_DIR/api-ncbnews-backend.previous ]; then
       mv $TARGET_DIR/api-ncbnews-backend.previous $TARGET_DIR/api-ncbnews-backend
@@ -190,7 +206,7 @@ ssh "grimlock@$TARGET_HOST" "
     fi
     exit 1
   fi
-"
+REMOTE_EOF
           '''
         }
       }

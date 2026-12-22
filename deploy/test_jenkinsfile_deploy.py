@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Checks for the backend deploy shell in Jenkinsfile."""
+
+from __future__ import annotations
+
+import subprocess
+import unittest
+from pathlib import Path
+
+JENKINSFILE = Path(__file__).resolve().parent.parent / "Jenkinsfile"
+
+
+class JenkinsfileDeployTests(unittest.TestCase):
+    def setUp(self) -> None:
+        text = JENKINSFILE.read_text(encoding="utf-8")
+        marker = "sh label: 'Upload & install', script: '''"
+        start = text.index(marker) + len(marker)
+        end = text.index("'''", start)
+        self.script = text[start:end]
+
+    def test_deploy_script_syntax(self) -> None:
+        proc = subprocess.run(
+            ["bash", "-n"],
+            input=self.script,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_remote_block_uses_quoted_heredoc_and_quotes_env_path(self) -> None:
+        self.assertIn("<<'REMOTE_EOF'", self.script)
+        self.assertIn('if [ "$healthy" != true ]; then', self.script)
+        self.assertIn('test -r "$RUNTIME_ENV_FILE"', self.script)
+        self.assertIn('source "$RUNTIME_ENV_FILE"', self.script)
+        self.assertNotIn('\\"\\$healthy\\"', self.script)
+
+    def test_secret_sync_cleans_up_on_failure(self) -> None:
+        line = next(
+            line
+            for line in self.script.splitlines()
+            if "ncbnews-set-env-value.py" in line and line.lstrip().startswith("printf ")
+        )
+        self.assertIn("printf '%s\\n' \"$STRIPE_WEBHOOK_SECRET_THIN\"", line)
+        self.assertIn("trap 'rm -f /tmp/ncbnews-set-env-value.py' 0", line)
+        self.assertNotIn("&& rm -f", line)
+
+    def test_quality_gates_run_deploy_tests(self) -> None:
+        text = JENKINSFILE.read_text(encoding="utf-8")
+        self.assertIn("python3 -m unittest discover -s deploy -v", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
