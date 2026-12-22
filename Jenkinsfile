@@ -26,6 +26,9 @@ pipeline {
 
     // Backend origin the Cloudflare Worker proxies /api/* to
     BACKEND_ORIGIN = credentials('prod-backend-url-ncbnews')
+
+    // Stripe thin webhook signing secret synced into the host-managed env file.
+    STRIPE_WEBHOOK_SECRET_THIN = credentials('prod-stripe-webhook-secret-thin-ncbnews')
   }
 
   stages {
@@ -146,6 +149,10 @@ bash deploy/generate-news-crawler-cron.sh "$TARGET_DIR" ncbnews-news-crawler.cro
 scp api-ncbnews-backend.service "grimlock@$TARGET_HOST:/tmp/api-ncbnews-backend.service"
 scp deploy/run-news-crawler.sh "grimlock@$TARGET_HOST:/tmp/run-news-crawler.sh"
 scp ncbnews-news-crawler.cron "grimlock@$TARGET_HOST:/tmp/ncbnews-news-crawler.cron"
+
+# Update only the Stripe thin webhook secret in the host-managed runtime env.
+scp deploy/set-env-value.py "grimlock@$TARGET_HOST:/tmp/ncbnews-set-env-value.py"
+echo "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "sudo python3 /tmp/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN && rm -f /tmp/ncbnews-set-env-value.py"
 
 # Migrate using the target host's protected environment, then replace the
 # binary and roll back if health verification fails.
