@@ -34,6 +34,23 @@ class JenkinsfileDeployTests(unittest.TestCase):
         self.assertIn('source "$RUNTIME_ENV_FILE"', self.script)
         self.assertNotIn('\\"\\$healthy\\"', self.script)
 
+    def test_deploy_options_serialize_master_builds(self) -> None:
+        text = JENKINSFILE.read_text(encoding="utf-8")
+        self.assertIn("disableConcurrentBuilds()", text)
+        self.assertEqual(text.count("when { branch 'master' }"), 2)
+
+    def test_remote_temp_path_is_unique_per_build_and_cleaned_up(self) -> None:
+        self.assertIn("mktemp -d /tmp/ncbnews-deploy.XXXXXX", self.script)
+        self.assertIn('REMOTE_TMP="$(ssh "grimlock@$TARGET_HOST"', self.script)
+        self.assertIn('test -n "$REMOTE_TMP"', self.script)
+        self.assertIn("trap cleanup_remote_tmp EXIT", self.script)
+        self.assertIn("trap 'rm -rf \"$REMOTE_TMP\"' EXIT", self.script)
+        self.assertNotIn(":/tmp/api-ncbnews-backend", self.script)
+        self.assertNotIn('mv /tmp/api-ncbnews-backend', self.script)
+        self.assertNotIn('chmod 0755 /tmp/api-ncbnews-backend', self.script)
+        self.assertNotIn("/tmp/ncbnews-news-crawler.cron", self.script)
+        self.assertNotIn("/tmp/run-news-crawler.sh", self.script)
+
     def test_secret_sync_cleans_up_on_failure(self) -> None:
         line = next(
             line
@@ -41,7 +58,8 @@ class JenkinsfileDeployTests(unittest.TestCase):
             if "ncbnews-set-env-value.py" in line and line.lstrip().startswith("printf ")
         )
         self.assertIn("printf '%s\\n' \"$STRIPE_WEBHOOK_SECRET_THIN\"", line)
-        self.assertIn("trap 'rm -f /tmp/ncbnews-set-env-value.py' 0", line)
+        self.assertIn("trap 'rm -f $REMOTE_TMP/ncbnews-set-env-value.py' 0", line)
+        self.assertIn("sudo python3 $REMOTE_TMP/ncbnews-set-env-value.py", line)
         self.assertNotIn("&& rm -f", line)
 
     def test_quality_gates_run_deploy_tests(self) -> None:

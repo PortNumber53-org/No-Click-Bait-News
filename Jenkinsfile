@@ -7,6 +7,7 @@ pipeline {
 
   options {
     timestamps()
+    disableConcurrentBuilds()
     skipDefaultCheckout(false)
   }
 
@@ -136,6 +137,7 @@ pipeline {
     }
 
     stage('Deploy & Migrate (amd64 → web1)') {
+      when { branch 'master' }
       steps {
         unstash "bin-amd64"
         sshagent(credentials: [env.SSH_CREDENTIALS]) {
@@ -143,8 +145,17 @@ pipeline {
 set -euo pipefail
 BIN_LOCAL="artifacts/api-ncbnews-backend-linux-amd64"
 
-# Upload binary to /tmp on target
-scp "$BIN_LOCAL" "grimlock@$TARGET_HOST:/tmp/api-ncbnews-backend"
+# Each build uploads to its own remote directory so concurrent deploys cannot
+# overwrite or delete each other's files.
+REMOTE_TMP="$(ssh "grimlock@$TARGET_HOST" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX')"
+test -n "$REMOTE_TMP"
+cleanup_remote_tmp() {
+  ssh "grimlock@$TARGET_HOST" "rm -rf '$REMOTE_TMP'" >/dev/null 2>&1 || true
+}
+trap cleanup_remote_tmp EXIT
+
+# Upload binary to the per-build remote directory.
+scp "$BIN_LOCAL" "grimlock@$TARGET_HOST:$REMOTE_TMP/api-ncbnews-backend"
 
 # Generate systemd unit file. Runtime configuration is host-managed and is
 # deliberately never copied through Jenkins.
@@ -154,39 +165,40 @@ bash deploy/generate-ncbnews-backend-service.sh "$TARGET_DIR" api-ncbnews-backen
 bash deploy/generate-news-crawler-cron.sh "$TARGET_DIR" ncbnews-news-crawler.cron
 
 # Upload service, crawler, and cron files.
-scp api-ncbnews-backend.service "grimlock@$TARGET_HOST:/tmp/api-ncbnews-backend.service"
-scp deploy/run-news-crawler.sh "grimlock@$TARGET_HOST:/tmp/run-news-crawler.sh"
-scp ncbnews-news-crawler.cron "grimlock@$TARGET_HOST:/tmp/ncbnews-news-crawler.cron"
+scp api-ncbnews-backend.service "grimlock@$TARGET_HOST:$REMOTE_TMP/api-ncbnews-backend.service"
+scp deploy/run-news-crawler.sh "grimlock@$TARGET_HOST:$REMOTE_TMP/run-news-crawler.sh"
+scp ncbnews-news-crawler.cron "grimlock@$TARGET_HOST:$REMOTE_TMP/ncbnews-news-crawler.cron"
 
 # Update only the Stripe thin webhook secret in the host-managed runtime env.
-scp deploy/set-env-value.py "grimlock@$TARGET_HOST:/tmp/ncbnews-set-env-value.py"
-printf '%s\n' "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "trap 'rm -f /tmp/ncbnews-set-env-value.py' 0; sudo python3 /tmp/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN"
+scp deploy/set-env-value.py "grimlock@$TARGET_HOST:$REMOTE_TMP/ncbnews-set-env-value.py"
+printf '%s\n' "$STRIPE_WEBHOOK_SECRET_THIN" | ssh "grimlock@$TARGET_HOST" "trap 'rm -f $REMOTE_TMP/ncbnews-set-env-value.py' 0; sudo python3 $REMOTE_TMP/ncbnews-set-env-value.py $RUNTIME_ENV_FILE STRIPE_WEBHOOK_SECRET_THIN"
 
 # Migrate using the target host's protected environment, then replace the
 # binary and roll back if health verification fails.
-ssh "grimlock@$TARGET_HOST" "bash -s" -- "$RUNTIME_ENV_FILE" "$SERVICE_NAME" "$TARGET_DIR" <<'REMOTE_EOF'
+ssh "grimlock@$TARGET_HOST" "bash -s" -- "$RUNTIME_ENV_FILE" "$SERVICE_NAME" "$TARGET_DIR" "$REMOTE_TMP" <<'REMOTE_EOF'
   set -euo pipefail
-  RUNTIME_ENV_FILE="$1"; SERVICE_NAME="$2"; TARGET_DIR="$3"
+  RUNTIME_ENV_FILE="$1"; SERVICE_NAME="$2"; TARGET_DIR="$3"; REMOTE_TMP="$4"
+  trap 'rm -rf "$REMOTE_TMP"' EXIT
   test -r "$RUNTIME_ENV_FILE"
-  chmod 0755 /tmp/api-ncbnews-backend
+  chmod 0755 "$REMOTE_TMP/api-ncbnews-backend"
   set -a
   source "$RUNTIME_ENV_FILE"
   set +a
-  /tmp/api-ncbnews-backend migrate
+  "$REMOTE_TMP/api-ncbnews-backend" migrate
   sudo systemctl stop $SERVICE_NAME 2>/dev/null || true
   sudo mkdir -p $TARGET_DIR $TARGET_DIR/logs
   sudo chown -R grimlock:grimlock $TARGET_DIR
   if [ -f $TARGET_DIR/api-ncbnews-backend ]; then
     cp $TARGET_DIR/api-ncbnews-backend $TARGET_DIR/api-ncbnews-backend.previous
   fi
-  sudo mv /tmp/api-ncbnews-backend $TARGET_DIR/api-ncbnews-backend
+  sudo mv "$REMOTE_TMP/api-ncbnews-backend" $TARGET_DIR/api-ncbnews-backend
   sudo chown grimlock:grimlock $TARGET_DIR/api-ncbnews-backend
   sudo chmod 0755 $TARGET_DIR/api-ncbnews-backend
-  sudo mv /tmp/api-ncbnews-backend.service /etc/systemd/system/$SERVICE_NAME.service
-  sudo mv /tmp/run-news-crawler.sh $TARGET_DIR/run-news-crawler.sh
+  sudo mv "$REMOTE_TMP/api-ncbnews-backend.service" /etc/systemd/system/$SERVICE_NAME.service
+  sudo mv "$REMOTE_TMP/run-news-crawler.sh" $TARGET_DIR/run-news-crawler.sh
   sudo chown grimlock:grimlock $TARGET_DIR/run-news-crawler.sh
   sudo chmod 0755 $TARGET_DIR/run-news-crawler.sh
-  sudo mv /tmp/ncbnews-news-crawler.cron /etc/cron.d/ncbnews-news-crawler
+  sudo mv "$REMOTE_TMP/ncbnews-news-crawler.cron" /etc/cron.d/ncbnews-news-crawler
   sudo chown root:root /etc/cron.d/ncbnews-news-crawler
   sudo chmod 0644 /etc/cron.d/ncbnews-news-crawler
   sudo systemctl daemon-reload
@@ -213,6 +225,7 @@ REMOTE_EOF
     }
 
     stage('Deploy Worker (Cloudflare)') {
+      when { branch 'master' }
       steps {
         dir('frontend') {
           sh label: 'Deploy Cloudflare Worker', script: '''
