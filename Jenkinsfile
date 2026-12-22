@@ -224,13 +224,10 @@ REMOTE_EOF
             npm ci
             npm run build
 
-            # Push secrets to Cloudflare Worker
-            node -e 'const s=k=>process.env[k]||"";console.log(JSON.stringify({
-              BACKEND_ORIGIN:s("BACKEND_ORIGIN")
-            }))' | npx wrangler secret bulk
-
-            # Deploy Worker with static assets
-            npx wrangler deploy
+            # BACKEND_ORIGIN is declared in frontend/wrangler.jsonc vars.
+            # Wrangler rejects a secret with the same binding name, so pass the
+            # deployment value as a plain variable with --var.
+            npx wrangler deploy --var BACKEND_ORIGIN:"$BACKEND_ORIGIN"
           '''
         }
       }
