@@ -215,13 +215,8 @@ ssh "grimlock@$TARGET_HOST" "
             npm ci
             npm run build
 
-            # Push secrets to Cloudflare Worker
-            node -e 'const s=k=>process.env[k]||"";console.log(JSON.stringify({
-              BACKEND_ORIGIN:s("BACKEND_ORIGIN")
-            }))' | npx wrangler secret bulk
-
-            # Deploy Worker with static assets
-            npx wrangler deploy
+            # Deploy Worker with static assets and backend origin
+            npx wrangler deploy --var BACKEND_ORIGIN:"$BACKEND_ORIGIN"
           '''
         }
       }
