@@ -149,7 +149,7 @@ BIN_LOCAL="artifacts/api-ncbnews-backend-linux-amd64"
 # overwrite or delete each other's files.
 REMOTE_TMP="$(ssh -o LogLevel=ERROR "grimlock@$TARGET_HOST" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX')"
 case "$REMOTE_TMP" in
-  /tmp/ncbnews-deploy.*) ;;
+  /tmp/ncbnews-deploy.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;;
   *) echo "Unexpected remote temp path: $REMOTE_TMP" >&2; exit 1 ;;
 esac
 cleanup_remote_tmp() {

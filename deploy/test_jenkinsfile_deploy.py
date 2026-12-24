@@ -49,8 +49,33 @@ class JenkinsfileDeployTests(unittest.TestCase):
             "ssh -o LogLevel=ERROR \"grimlock@$TARGET_HOST\" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX'",
             self.script,
         )
-        self.assertIn("/tmp/ncbnews-deploy.*) ;;", self.script)
+        self.assertIn("/tmp/ncbnews-deploy." + "[A-Za-z0-9]" * 6 + ") ;;", self.script)
         self.assertIn('echo "Unexpected remote temp path: $REMOTE_TMP" >&2', self.script)
+
+    def test_remote_temp_path_validation_rejects_bad_values(self) -> None:
+        start = self.script.index('case "$REMOTE_TMP" in')
+        end = self.script.index("esac", start) + len("esac")
+        check = self.script[start:end]
+        valid = "/tmp/ncbnews-deploy.Ab12Cd"
+        proc = subprocess.run(
+            ["sh", "-c", f'REMOTE_TMP="$1"\n{check}\nprintf %s "$REMOTE_TMP"', "sh", valid],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, valid)
+        for bad in (
+            "/tmp/ncbnews-deploy.Ab12Cd extra",
+            "/tmp/ncbnews-deploy.Ab12Cd\nWelcome",
+            "/tmp/ncbnews-deploy.foo'bar",
+            "",
+        ):
+            proc = subprocess.run(
+                ["sh", "-c", f'REMOTE_TMP="$1"\n{check}', "sh", bad],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, repr(bad))
         self.assertIn("trap cleanup_remote_tmp EXIT", self.script)
         self.assertIn("trap 'rm -rf \"$REMOTE_TMP\"' EXIT", self.script)
         self.assertNotIn(":/tmp/api-ncbnews-backend", self.script)
