@@ -147,8 +147,11 @@ BIN_LOCAL="artifacts/api-ncbnews-backend-linux-amd64"
 
 # Each build uploads to its own remote directory so concurrent deploys cannot
 # overwrite or delete each other's files.
-REMOTE_TMP="$(ssh "grimlock@$TARGET_HOST" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX')"
-test -n "$REMOTE_TMP"
+REMOTE_TMP="$(ssh -o LogLevel=ERROR "grimlock@$TARGET_HOST" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX')"
+case "$REMOTE_TMP" in
+  /tmp/ncbnews-deploy.*) ;;
+  *) echo "Unexpected remote temp path: $REMOTE_TMP" >&2; exit 1 ;;
+esac
 cleanup_remote_tmp() {
   ssh "grimlock@$TARGET_HOST" "rm -rf '$REMOTE_TMP'" >/dev/null 2>&1 || true
 }

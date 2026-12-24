@@ -37,12 +37,20 @@ class JenkinsfileDeployTests(unittest.TestCase):
     def test_deploy_options_serialize_master_builds(self) -> None:
         text = JENKINSFILE.read_text(encoding="utf-8")
         self.assertIn("disableConcurrentBuilds()", text)
-        self.assertEqual(text.count("when { branch 'master' }"), 2)
+        for stage_name in ("Deploy & Migrate (amd64 \u2192 web1)", "Deploy Worker (Cloudflare)"):
+            marker = f"stage('{stage_name}') {{"
+            start = text.index(marker)
+            next_stage = text.find("\n    stage(", start + len(marker))
+            block = text[start : next_stage if next_stage != -1 else len(text)]
+            self.assertIn("when { branch 'master' }", block, stage_name)
 
     def test_remote_temp_path_is_unique_per_build_and_cleaned_up(self) -> None:
-        self.assertIn("mktemp -d /tmp/ncbnews-deploy.XXXXXX", self.script)
-        self.assertIn('REMOTE_TMP="$(ssh "grimlock@$TARGET_HOST"', self.script)
-        self.assertIn('test -n "$REMOTE_TMP"', self.script)
+        self.assertIn(
+            "ssh -o LogLevel=ERROR \"grimlock@$TARGET_HOST\" 'mktemp -d /tmp/ncbnews-deploy.XXXXXX'",
+            self.script,
+        )
+        self.assertIn("/tmp/ncbnews-deploy.*) ;;", self.script)
+        self.assertIn('echo "Unexpected remote temp path: $REMOTE_TMP" >&2', self.script)
         self.assertIn("trap cleanup_remote_tmp EXIT", self.script)
         self.assertIn("trap 'rm -rf \"$REMOTE_TMP\"' EXIT", self.script)
         self.assertNotIn(":/tmp/api-ncbnews-backend", self.script)
